@@ -44,7 +44,7 @@
    | 項目 | 設定 |
    |---|---|
    | 名前 | `daihugou` |
-   | Git branch | 公開に使うブランチ |
+   | Git branch | `main`（公開専用） |
    | Build command | 空のまま |
    | Deploy command | `npx wrangler deploy` |
    | Variables / Secrets | 何も入れない（このアプリに秘密の値はありません） |
@@ -57,7 +57,7 @@
 2. 外から点検する：`npm run check:live -- https://daihugou.（サブドメイン）.workers.dev`
 3. iPhone の Safari で URL を開き、共有ボタン →「ホーム画面に追加」
 
-以後は、公開用ブランチが更新されるたびに自動で公開されます。
+以後は、`main` が更新されるたびに自動で公開されます。作業は別のブランチで行い、確認して了承した内容だけを `main` に入れます。
 無料プランの1日の上限を超えると、追加料金はかからず、翌日（日本時間の朝9時）まで対戦が止まります。
 
 ### すぐに止めたいとき
