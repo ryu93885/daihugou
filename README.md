@@ -23,22 +23,46 @@
 
 ## 公開のしかた（iPhoneで開けるようにする）
 
-[Cloudflare](https://dash.cloudflare.com/) の無料アカウントを使います。パソコンへのインストールは不要です。
+[Cloudflare](https://dash.cloudflare.com/) の無料アカウントを使います。支払い方法の登録も、パソコンへのインストールも不要です。
 
-1. Cloudflare にログインし、2段階認証をオンにする
-2. **Workers & Pages** → **Create application** → GitHub を選び、`daihugou` リポジトリだけを許可する
-3. 次のとおり設定する
-   - Worker の名前：`daihugou`（`wrangler.jsonc` の `name` と同じにする）
-   - ブランチ：このコードが入っているブランチ
-   - Build command：空のまま
-   - Deploy command：`npx wrangler deploy`
+### 1. アカウントを守る
+
+1. Cloudflare に登録し、届いたメールでアドレスを確認する（確認前に2段階認証を設定すると、入れなくなることがあります）
+2. **My Profile** → **Authentication** で2段階認証をオンにし、バックアップコードを紙などに控える
+3. GitHub も **Settings** → **Password and authentication** で2段階認証をオンにする
+
+### 2. URLに個人情報を出さない
+
+**Workers & Pages** を開き、**Your subdomain** を確認します。この文字は一緒に遊ぶ人にも見えます。本名やメールアドレスが入っていたら、**Change** で関係のない文字に変えてください。
+
+### 3. つなぐ
+
+1. **Workers & Pages** → **Create application** → **GitHub**
+2. GitHub の許可画面では **Only select repositories** を選び、`daihugou` だけを許可する
+3. `daihugou` を選び、次のとおり設定する
+
+   | 項目 | 設定 |
+   |---|---|
+   | 名前 | `daihugou` |
+   | Git branch | 公開に使うブランチ |
+   | Build command | 空のまま |
+   | Deploy command | `npx wrangler deploy` |
+   | Variables / Secrets | 何も入れない（このアプリに秘密の値はありません） |
+
 4. **Save and Deploy** を押す
-5. 表示された `https://daihugou.（サブドメイン）.workers.dev` を iPhone の Safari で開く
-   - サブドメインは一緒に遊ぶ人にも見えます。本名やメールアドレスが入っていたら、Cloudflare の **Workers & Pages** の画面で別の文字に変えてください
-6. 共有ボタン →「ホーム画面に追加」で、アプリのように開ける
 
-以後は、選んだブランチが更新されるたびに自動で公開されます。
+### 4. 公開直後にすること
+
+1. **Settings** → **Build** → **Branch control** で **Enable Preview Builds** をオフにする（公開用以外のブランチが、別のURLで公開されるのを防ぎます）
+2. 外から点検する：`npm run check:live -- https://daihugou.（サブドメイン）.workers.dev`
+3. iPhone の Safari で URL を開き、共有ボタン →「ホーム画面に追加」
+
+以後は、公開用ブランチが更新されるたびに自動で公開されます。
 無料プランの1日の上限を超えると、追加料金はかからず、翌日（日本時間の朝9時）まで対戦が止まります。
+
+### すぐに止めたいとき
+
+Cloudflare の **Workers & Pages** → `daihugou` → **Settings** → **Domains & Routes** で、`workers.dev` の **Disable** を押すと、だれも開けなくなります。
 
 ## 開発
 
@@ -49,6 +73,7 @@ npm ci                # 開発用の wrangler を入れる
 npm run dev           # 手元で動かす（http://localhost:8787）
 npm test              # ルールのテストと、自動対戦480ゲーム
 npm run test:server   # 本物のサーバーを起動して、通信と安全性をテスト
+npm run check:live -- https://…   # 公開したサイトを外から点検
 ```
 
 | 場所 | 内容 |
@@ -56,7 +81,7 @@ npm run test:server   # 本物のサーバーを起動して、通信と安全�
 | `public/js/engine/` | ルールの本体。画面とサーバーの両方が同じものを使う |
 | `public/` | 画面 |
 | `server/` | 部屋と通信 |
-| `test/` | テスト |
+| `test/`、`tools/` | テストと、公開後の点検 |
 | [`docs/rules.md`](docs/rules.md) | 採用したルールと、このアプリで決めたこと |
 | [`docs/security.md`](docs/security.md) | 安全のためにしていること、残る注意点 |
 
