@@ -54,7 +54,7 @@
 ### 4. 公開直後にすること
 
 1. `daihugou` の概要に「No URLs enabled」と出ていたら、**Settings** → **Domains & Routes** で `workers.dev` だけを有効にする（Preview URLs は無効のまま）
-2. **Settings** → **Build** → **Branch control** で **Enable Preview Builds** をオフにする（公開用以外のブランチが、別のURLで公開されるのを防ぎます）
+2. **Settings** → **Build** → **Branch control** で **Builds for Preview branches**（表示によっては **Enable Preview Builds**）をオフにする（公開用以外のブランチが、別のURLで公開されるのを防ぎます）
 3. 外から点検する：`npm run check:live -- https://daihugou.（サブドメイン）.workers.dev`
 4. iPhone の Safari で URL を開き、共有ボタン →「ホーム画面に追加」
 
