@@ -1,0 +1,19 @@
+{
+  "name": "daihugou",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "日本大富豪連盟の公式ルールをもとにした、初心者のための大富豪",
+  "scripts": {
+    "test": "node --test --test-reporter=spec test/*.test.js",
+    "test:server": "node --test --test-reporter=spec test/server/*.test.js",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "wrangler": "4.177.0"
+  }
+}

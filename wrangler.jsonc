@@ -1,0 +1,25 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // Cloudflare の画面で付ける Worker 名と必ず同じにする
+  "name": "daihugou",
+  "main": "server/worker.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*"]
+  },
+  "durable_objects": {
+    "bindings": [{ "name": "ROOMS", "class_name": "Room" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }],
+  // 同じIPアドレスからの連打を抑える（部屋番号の総当たりといたずら対策）
+  "ratelimits": [
+    { "name": "CREATE_LIMIT", "namespace_id": "4101", "simple": { "limit": 6, "period": 60 } },
+    { "name": "ENTER_LIMIT", "namespace_id": "4102", "simple": { "limit": 40, "period": 60 } }
+  ],
+  // アクセス記録を残さない
+  "observability": { "enabled": false }
+}
