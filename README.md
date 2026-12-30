@@ -55,8 +55,9 @@
 
 1. `daihugou` の概要に「No URLs enabled」と出ていたら、**Settings** → **Domains & Routes** で `workers.dev` だけを有効にする（Preview URLs は無効のまま）
 2. **Settings** → **Build** → **Branch control** で **Builds for Preview branches**（表示によっては **Enable Preview Builds**）をオフにする（公開用以外のブランチが、別のURLで公開されるのを防ぎます）
-3. 外から点検する：`npm run check:live -- https://daihugou.（サブドメイン）.workers.dev`
-4. iPhone の Safari で URL を開き、共有ボタン →「ホーム画面に追加」
+3. 同じ **Branch control** で、公開元のブランチ（Production branch）が `main` になっているか確認する。GitHub の標準ブランチが自動で選ばれ、`main` 以外になっていることがある
+4. 外から点検する：`npm run check:live -- https://daihugou.（サブドメイン）.workers.dev`
+5. iPhone の Safari で URL を開き、共有ボタン →「ホーム画面に追加」
 
 以後は、`main` が更新されるたびに自動で公開されます。作業は別のブランチで行い、確認して了承した内容だけを `main` に入れます。
 無料プランの1日の上限を超えると、追加料金はかからず、翌日（日本時間の朝9時）まで対戦が止まります。
