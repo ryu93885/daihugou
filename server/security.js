@@ -32,3 +32,30 @@ export function cleanName(text) {
   return length >= 1 && length <= 10 ? name : null;
 }
 export const nameKey = (name) => name.normalize('NFKC').toLowerCase().replace(/\s/g, '');
+
+/**
+ * 回数制限をかける単位。IPv6 は1契約で膨大な数のアドレスを使えるので、
+ * 1アドレスごとではなく、契約ごとに割り当てられる先頭64ビットでまとめる。
+ */
+export function clientKey(ip) {
+  if (!ip) return 'unknown';
+  if (!ip.includes(':') || ip.includes('.')) return ip;
+  const [head, tail] = ip.toLowerCase().split('::').map((s) => s.split(':').filter(Boolean));
+  const groups = tail ? [...head, ...Array(Math.max(0, 8 - head.length - tail.length)).fill('0'), ...tail] : head;
+  return groups.slice(0, 4).map((g) => g.replace(/^0+(?=.)/, '')).join(':');
+}
+
+/** 送られてきた本文を、上限を超えた時点で打ち切りながら読む。超えたら null。 */
+export async function readLimited(body, limit) {
+  if (!body) return '';
+  const reader = body.getReader();
+  const chunks = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return new TextDecoder().decode(await new Blob(chunks).arrayBuffer());
+    size += value.byteLength;
+    if (size > limit) { await reader.cancel(); return null; }
+    chunks.push(value);
+  }
+}

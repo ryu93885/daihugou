@@ -12,6 +12,7 @@ const MIN_PLAYERS = 3;
 const MAX_MESSAGE = 1024;
 const MESSAGES_PER_10S = 40;
 const CPU_DELAY = 1300; // CPU が考えているように見せる間（ミリ秒）
+const READING_DELAY = 2600; // 8切りなどの直後は、知らせを読む時間を取る
 const IDLE_LIMIT = 3 * 60 * 60 * 1000; // 3時間だれも操作しなければ部屋ごと消す
 const TAKEOVER_AFTER = 20 * 1000; // 切断からこの時間がたてば CPU に代われる
 
@@ -207,7 +208,8 @@ export class Room extends DurableObject {
     const { room } = this;
     if (!room) return;
     if (active) room.expireAt = Date.now() + IDLE_LIMIT;
-    room.cpuAt = this.cpuPending() ? Date.now() + Number(this.env.CPU_DELAY_MS ?? CPU_DELAY) : null;
+    const quiet = ['play', 'pass'].includes(room.match?.log.at(-1)?.t);
+    room.cpuAt = this.cpuPending() ? Date.now() + Number(this.env.CPU_DELAY_MS ?? (quiet ? CPU_DELAY : READING_DELAY)) : null;
     await this.ctx.storage.put('room', room);
     await this.schedule();
   }

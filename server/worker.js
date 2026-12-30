@@ -1,5 +1,5 @@
 // 入口。画面のファイルは Cloudflare が直接配り、ここは /api/ だけを受け持つ。
-import { newCode, normalizeCode } from './security.js';
+import { clientKey, newCode, normalizeCode, readLimited } from './security.js';
 export { Room } from './room.js';
 
 const MAX_BODY = 512;
@@ -20,15 +20,14 @@ const error = (status, message) => json({ error: message }, status);
 const sameOrigin = (request, url) => request.headers.get('origin') === url.origin;
 
 async function allowed(limiter, request) {
-  const { success } = await limiter.limit({ key: request.headers.get('cf-connecting-ip') ?? 'unknown' });
+  const { success } = await limiter.limit({ key: clientKey(request.headers.get('cf-connecting-ip')) });
   return success;
 }
 
 async function readName(request) {
   if (!(request.headers.get('content-type') ?? '').startsWith('application/json')) return null;
-  if (Number(request.headers.get('content-length') ?? 0) > MAX_BODY) return null;
-  const text = await request.text();
-  if (text.length > MAX_BODY) return null;
+  const text = await readLimited(request.body, MAX_BODY);
+  if (text === null) return null;
   try {
     const name = JSON.parse(text)?.name;
     return typeof name === 'string' ? name : null;
