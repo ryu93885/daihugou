@@ -5,7 +5,10 @@
 //     rank,            … single / set のランク
 //     low, slots }     … run（階段）のいちばん弱い位置の強さと、各位置が表すランク
 // ctx（場の状況）の形:
-//   { field: play|null, lock: [スート]|null, revolution: bool, players: 3|4|5 }
+//   { field: play|null, lock: [スート]|null, players: 3|4|5,
+//     revolution: 今の強さが逆か（革命と11バックを合わせた結果）,
+//     base: 場が流れたあとの強さが逆か（革命だけ）,
+//     rules: 使っているローカルルールの id, waiting: まだ番が回ってくる相手の人数 }
 
 import { JOKER, SUITS, SUIT_MARKS, isJoker, power, rankAt, rankLabel, rankOf, sortCards, suitOf } from './cards.js';
 
@@ -42,21 +45,25 @@ export function interpret(cards, revolution) {
     const min = Math.min(...pows);
     const max = Math.max(...pows);
     const low = Math.min(min, JOKER - count + 1);
-    if (new Set(pows).size === pows.length && low >= 3 && low + count - 1 >= max) {
-      const spare = cards.filter(isJoker);
-      const slots = [];
-      for (let p = low; p < low + count; p++) {
-        const i = pows.indexOf(p);
-        slots.push({ card: i >= 0 ? naturals[i] : spare.shift(), rank: rankAt(p, revolution) });
-      }
-      out.push({ type: 'run', count, jokers, cards: slots.map((s) => s.card), suits: [suitOf(naturals[0])], low, slots });
-    }
+    if (new Set(pows).size === pows.length && low >= 3 && low + count - 1 >= max) out.push(runFrom(low, cards, revolution));
   }
   return out;
 }
 
-/** 比較用の強さ。階段はいちばん弱いカードで比べる（第23条・第36条）。 */
-export const strengthOf = (play, revolution) => (play.type === 'run' ? play.low : power(play.rank, revolution));
+/** いちばん弱い位置の強さを low とした階段。足りない位置はジョーカーで埋める。 */
+function runFrom(low, cards, revolution) {
+  const naturals = cards.filter((c) => !isJoker(c));
+  const spare = cards.filter(isJoker);
+  const slots = cards.map((_, i) => {
+    const rank = rankAt(low + i, revolution);
+    return { card: naturals.find((c) => rankOf(c) === rank) ?? spare.shift(), rank };
+  });
+  return { type: 'run', count: cards.length, jokers: cards.length - naturals.length, cards: slots.map((s) => s.card), suits: [suitOf(naturals[0])], low, slots };
+}
+
+/** 比較用の強さ。階段はいちばん弱いカードで比べる（第23条・第36条）。階段革命で強さが変わることがあるので、毎回数え直す。 */
+export const strengthOf = (play, revolution) => (play.type === 'run'
+  ? Math.min(...play.slots.map((s) => power(s.rank, revolution))) : power(play.rank, revolution));
 
 const isSingleJoker = (play) => play?.type === 'single' && play.rank === JOKER;
 const isSpade3 = (play) => play.type === 'single' && play.cards[0] === 'S3';
@@ -64,8 +71,12 @@ const isSpade3 = (play) => play.type === 'single' && play.cards[0] === 'S3';
 /** スペ3返しになるか（第39〜42条の2）。 */
 export const isSpade3Return = (play, field) => isSpade3(play) && isSingleJoker(field);
 
-/** 縛りを満たすか。ジョーカーは足りないマークを補える（第55〜57条）。 */
-const fitsLock = (play, lock) => !lock || play.suits.every((s) => lock.includes(s));
+/** 縛りを満たすか。ジョーカーは足りないマークを補える（第55〜57条）。片縛りでは、縛りのマークを含んでいればよい。 */
+const fitsLock = (play, lock) => !lock || (play.type === 'run' ? lock.includes(play.suits[0])
+  : lock.filter((s) => !play.suits.includes(s)).length <= play.jokers);
+const isHalfLock = (field, lock) => field.type === 'set' && lock.length < field.count;
+/** 階段縛りのとき、次に出せるただ1つの強さ。なければ null。 */
+const exactStrength = ({ field, lock, revolution, rules = [] }) => (field && lock && rules.includes('numLock') ? strengthOf(field, revolution) + 1 : null);
 
 export const typeName = (play) =>
   play.type === 'run' ? `${play.count}枚の階段`
@@ -107,7 +118,7 @@ export function checkPlay(cards, ctx, as) {
   if (cards.length !== field.count) {
     return no('count', '第25条', `場は${typeName(field)}です。同じ${field.count}枚で出してください。`);
   }
-  const play = options.find((o) => o.type === field.type);
+  let play = options.find((o) => o.type === field.type);
   if (!play) {
     return no('type', '第25条', field.type === 'run' ? '場は階段です。階段で出してください。' : '場は同じ数字の組です。階段では出せません。');
   }
@@ -118,44 +129,63 @@ export function checkPlay(cards, ctx, as) {
       : no('weak', '第39条', '1枚のジョーカーに勝てるのは♠3だけです（スペ3返し）。');
   }
   if (!fitsLock(play, lock)) {
-    return no('lock', '第55条', `${lockLabel(lock)}で縛られています。${lockLabel(lock)}のカード（とジョーカー）だけ出せます。`);
+    return isHalfLock(field, lock)
+      ? no('lock', '片縛り', `${lockLabel(lock)}で縛られています。${lockLabel(lock)}を含む組だけ出せます。`)
+      : no('lock', '第55条', `${lockLabel(lock)}で縛られています。${lockLabel(lock)}のカード（とジョーカー）だけ出せます。`);
   }
+  const exact = exactStrength(ctx);
+  // 階段縛りでは、ジョーカーを含む階段を「ちょうど次の数字から」と読めるなら、その読み方にする。
+  if (exact && play.type === 'run' && play.jokers && play.low > exact && naturalsFit(play, exact, revolution)) play = runFrom(exact, cards, revolution);
   const mine = strengthOf(play, revolution);
   const theirs = strengthOf(field, revolution);
   if (mine === theirs) return no('weak', '第27条', '同じ強さのカードは出せません。場より強いカードが必要です。');
   if (mine < theirs) {
     return no('weak', '第26条', revolution
-      ? '場より弱いカードです。革命中なので、数字は小さいほど強くなります。'
+      ? '場より弱いカードです。今は強さが逆なので、数字は小さいほど強くなります。'
       : '場より弱いカードです。場より強いカードが必要です。');
+  }
+  if (exact && mine !== exact && play.rank !== JOKER) {
+    return no('number', '階段縛り', exact === JOKER ? '次に出せるのはジョーカーだけです。' : `縛りの間は、数字も1つずつです。次に出せるのは${rankLabel(rankAt(exact, revolution))}${play.type === 'run' ? 'から始まる階段' : ''}です。`);
   }
   return { ok: true, play };
 }
+const naturalsFit = (play, low, revolution) => play.cards.every((c) => isJoker(c) || (power(rankOf(c), revolution) >= low && power(rankOf(c), revolution) < low + play.count));
 
-/** この出し札で起きること（場流し・革命）。field は出す前の場。 */
-export function effectsOf(play, field, players) {
-  const eight = play.type !== 'run' && play.rank === 8; // 第44条・第72条（階段の8は対象外）
+/** この出し札で起きること。ctx は出す前の場の状況。 */
+export function effectsOf(play, { field, players, rules = [], waiting = Infinity }) {
+  const has = (id) => rules.includes(id);
+  const same = play.type !== 'run'; // 数字の効果は、同じ数字の組で出したときだけ起きる
+  const eight = same && play.rank === 8; // 第44条・第72条（公式では階段の8は対象外）
+  const run8 = has('run8') && isRunWith8(play);
   const spade3 = isSpade3Return(play, field);
   const sixCards = play.type === 'set' && play.count === 6; // 第22条の2
   const jokerPair = play.type === 'set' && play.rank === JOKER; // 第17条
-  const topRun = play.type === 'run' && play.low + play.count - 1 === JOKER; // 第38条の2
-  const revolution = play.type === 'set' && play.count >= (players === 3 ? 3 : 4); // 第48条・第11条
-  const clear = eight ? 'eight' : spade3 ? 'spade3' : sixCards ? 'six' : jokerPair ? 'jokerPair' : topRun ? 'topRun' : null;
-  return { clear, revolution };
+  const topRun = play.type === 'run' && play.slots.at(-1).rank === JOKER; // 第38条の2
+  const skip = has('skip5') && same && play.rank === 5 ? play.count : 0;
+  const revolution = (play.type === 'set' && play.count >= (players === 3 ? 3 : 4)) // 第48条・第11条
+    || (has('runRev') && play.type === 'run' && play.count >= 4);
+  const clear = eight ? 'eight' : run8 ? 'run8' : spade3 ? 'spade3' : sixCards ? 'six' : jokerPair ? 'jokerPair' : topRun ? 'topRun'
+    : skip && skip >= waiting ? 'skip' : null;
+  const step = same && has('give7') && play.rank === 7 ? 'give7' : same && has('drop10') && play.rank === 10 ? 'drop10' : null;
+  return { clear, revolution, back: !clear && has('back11') && same && play.rank === 11, skip: clear ? 0 : skip, step };
 }
+const isRunWith8 = (play) => play.type === 'run' && play.slots.some((s) => s.rank === 8);
 
 /** 縛りが新しく成立するなら、そのスートを返す（第54条・第57条補足）。 */
-export function newLock(play, field) {
+export function newLock(play, field, rules = []) {
   if (!field || play.jokers || field.jokers) return null;
-  return sameSuits(play.suits, field.suits) ? [...play.suits] : null;
+  if (sameSuits(play.suits, field.suits)) return [...play.suits];
+  const common = rules.includes('halfLock') && play.type === 'set' ? play.suits.filter((s) => field.suits.includes(s)) : [];
+  return common.length ? common : null;
 }
 
-/** この手で上がると反則になる理由。空なら正しい上がり。革命の有無は出す前の状態で見る（第60条・第61条）。 */
-export function foulReasons(play, revolution) {
+/** この手で上がると反則になる理由。空なら正しい上がり。強さが逆かどうかは出す前の状態で見る（第60条・第61条）。 */
+export function foulReasons(play, revolution, rules = []) {
   const reasons = [];
   if (play.jokers) reasons.push('joker');
   if (!revolution && play.cards.some((c) => rankOf(c) === 15)) reasons.push('two');
   if (revolution && play.cards.some((c) => rankOf(c) === 3)) reasons.push('three');
-  if (play.type !== 'run' && play.rank === 8) reasons.push('eight');
+  if (play.type !== 'run' ? play.rank === 8 : rules.includes('run8') && isRunWith8(play)) reasons.push('eight');
   if (!revolution && isSpade3(play)) reasons.push('spade3');
   return reasons;
 }
@@ -227,9 +257,9 @@ export function legalPlays(hand, ctx) {
 }
 
 /** 残りの手札に「正しく上がれる最後の1手」が1つも作れないなら true（初心者向けの注意に使う）。 */
-export function onlyFoulFinishes(hand, revolution, players) {
+export function onlyFoulFinishes(hand, revolution, players, rules = []) {
   if (!hand.length) return false;
-  return legalPlays(hand, { field: null, lock: null, revolution, players }).every((p) => foulReasons(p, revolution).length > 0);
+  return legalPlays(hand, { field: null, lock: null, revolution, players, rules }).every((p) => foulReasons(p, revolution, rules).length > 0);
 }
 
 /** 場に対して何を出せばよいかを短い言葉で説明する。 */
@@ -237,8 +267,15 @@ export function describeNeed(ctx) {
   const { field, lock, revolution } = ctx;
   if (!field) return '場は空です。好きな出し方で出せます（パスはできません）。';
   if (isSingleJoker(field)) return '場はジョーカー1枚。出せるのは♠3だけです。';
-  const base = field.type === 'run'
-    ? `いちばん弱い数字が${rankLabel(rankAt(field.low, revolution))}より強い、${field.count}枚の階段`
-    : `${rankLabel(field.rank)}より強い${field.type === 'single' ? '1枚' : `同じ数字${field.count}枚`}`;
-  return `${base}${lock ? `（${lockLabel(lock)}だけ）` : ''}を出せます。`;
+  const exact = exactStrength(ctx);
+  const suits = !lock ? '' : isHalfLock(field, lock) ? `（${lockLabel(lock)}を含む組）` : `（${lockLabel(lock)}だけ）`;
+  const count = field.type === 'single' ? '1枚' : `同じ数字${field.count}枚`;
+  if (exact === JOKER) return '階段縛りなので、出せるのはジョーカーだけです。';
+  if (exact) {
+    const label = rankLabel(rankAt(exact, revolution));
+    return field.type === 'run' ? `階段縛り：${label}から始まる${field.count}枚の階段${suits}だけ出せます。`
+      : `階段縛り：${label}の${field.count}枚${suits}${field.count < 3 ? 'か、ジョーカー' : ''}です。`;
+  }
+  const label = rankLabel(rankAt(strengthOf(field, revolution), revolution));
+  return `${field.type === 'run' ? `いちばん弱い数字が${label}より強い、${field.count}枚の階段` : `${label}より強い${count}`}${suits}を出せます。`;
 }

@@ -3,6 +3,7 @@
 // 端末1台で遊ぶときはブラウザ、オンラインではサーバーが、同じこのファイルを実行する。
 
 import { deckFor, isCard, isJoker, rankOf, secureInt, shuffle, sortCards, power } from './cards.js';
+import { cleanRules } from './options.js';
 import { checkPlay, effectsOf, foulReasons, newLock } from './plays.js';
 
 export const GAMES_PER_SET = 4; // 第79条
@@ -20,9 +21,10 @@ const EXCHANGES = { 3: [[0, 2, 1]], 4: [[0, 3, 2], [1, 2, 1]], 5: [[0, 4, 2], [1
 
 const next = (m, p) => (p + 1) % m.n;
 
-export function createMatch(n, randInt = secureInt) {
+/** rules: 使うローカルルールの id。空なら公式ルールだけ。 */
+export function createMatch(n, randInt = secureInt, rules = []) {
   if (!RANKS[n]) throw new Error('players must be 3, 4 or 5');
-  const m = { v: 1, n, seq: 0, setNo: 0 };
+  const m = { v: 1, n, seq: 0, setNo: 0, rules: cleanRules(rules) };
   startSet(m, randInt);
   return m;
 }
@@ -55,6 +57,7 @@ function startGame(m, randInt) {
   Object.assign(m, {
     turn: dealer, pile: [], lock: null, lead: null, revolution: false,
     passed: Array(n).fill(false), finished: [], fouls: [], fallen: null, ranking: null,
+    back: false, step: null, handed: [], // 11バック中か／7渡し・10捨ての途中／7渡しの記録
     exchange: null, traded: [], log: [], trickStart: 0, prevTrickStart: 0,
   });
   if (lastRanking) {
@@ -97,6 +100,7 @@ export function applyAction(state, p, action, randInt = secureInt) {
   switch (action.type) {
     case 'play': res = doPlay(m, p, action.cards, action.as); break;
     case 'pass': res = doPass(m, p); break;
+    case 'step': res = doStep(m, p, action.cards); break;
     case 'give': res = doGive(m, p, action.cards); break;
     case 'next': res = doNext(m, randInt); break;
     default: return fail('bad', '不正な操作です。');
@@ -142,36 +146,85 @@ function doGive(m, p, cards) {
 }
 
 const fieldOf = (m) => m.pile.at(-1)?.play ?? null;
-export const contextOf = (m) => ({ field: fieldOf(m), lock: m.lock, revolution: m.revolution, players: m.n });
+/** 今の強さが逆か。革命と11バックが重なると、元の強さに戻る。 */
+const isReversed = (m) => m.revolution !== !!m.back;
+/** まだ番が回ってくる相手（パスした人・抜けた人を除く）を、p の次から順に返す。 */
+function waitingAfter(m, p) {
+  const out = [];
+  for (let q = next(m, p); q !== p; q = next(m, q)) if (inPlay(m, q) && !m.passed[q]) out.push(q);
+  return out;
+}
+export const contextOf = (m) => ({
+  field: fieldOf(m), lock: m.lock, revolution: isReversed(m), base: m.revolution, players: m.n,
+  rules: m.rules ?? [], waiting: m.turn === null ? 0 : waitingAfter(m, m.turn).length,
+});
 
 function doPlay(m, p, cards, as) {
   if (m.phase !== 'play') return fail('phase', '今はカードを出せません。');
   if (m.turn !== p) return fail('turn', 'あなたの番ではありません。', '第15条');
+  if (m.step) return stepFirst(m);
   if (!ownCards(m, p, cards)) return fail('cards', '手札にないカードです。');
-  const check = checkPlay(cards, contextOf(m), as);
+  const ctx = contextOf(m);
+  const check = checkPlay(cards, ctx, as);
   if (!check.ok) return fail(check.code, check.message, check.article);
 
   const { play } = check;
-  const field = fieldOf(m);
-  const effects = effectsOf(play, field, m.n);
-  const hand = removeCards(m.hands[p], cards);
-  const fouls = hand.length ? [] : foulReasons(play, m.revolution);
-
-  m.hands[p] = hand;
+  const effects = effectsOf(play, ctx);
+  const fouls = foulReasons(play, ctx.revolution, ctx.rules);
+  m.hands[p] = removeCards(m.hands[p], cards);
+  const left = m.hands[p].length;
   m.pile.push({ by: p, play });
   m.lead = p;
-  m.log.push({ t: 'play', p, play, left: hand.length });
+  m.log.push({ t: 'play', p, play, left });
 
   if (!m.lock && !effects.clear) {
-    m.lock = newLock(play, field);
-    if (m.lock) m.log.push({ t: 'lock', suits: m.lock });
+    m.lock = newLock(play, ctx.field, ctx.rules);
+    if (m.lock) m.log.push({ t: 'lock', suits: m.lock, half: m.lock.length < play.suits.length });
   }
   if (effects.revolution) {
     m.revolution = !m.revolution;
     m.log.push({ t: 'revolution', on: m.revolution });
   }
+  if (effects.back) {
+    m.back = true;
+    m.log.push({ t: 'back', on: isReversed(m) });
+  }
+  if (left && effects.step) {
+    // 7渡し・10捨て：カードを選び終わるまで、番は動かない。
+    let to = null;
+    if (effects.step === 'give7') { to = next(m, p); while (!inPlay(m, to)) to = next(m, to); }
+    m.step = { kind: effects.step, count: Math.min(play.count, left), to, clear: effects.clear, fouls };
+    return { ok: true };
+  }
+  return settle(m, p, fouls, effects.clear, effects.skip);
+}
 
-  if (!hand.length) {
+const STEP_NAME = { give7: '7渡し', drop10: '10捨て' };
+const stepFirst = (m) => fail('step', `先に、${m.step.kind === 'give7' ? '渡す' : '捨てる'}カードを決めてください。`, STEP_NAME[m.step.kind]);
+
+/** 7渡し・10捨てのカードを決める。0枚（渡さない・捨てない）でもよい。 */
+function doStep(m, p, cards) {
+  if (m.phase !== 'play' || !m.step) return fail('phase', '今は選ぶカードがありません。');
+  if (m.turn !== p) return fail('turn', 'あなたの番ではありません。', '第15条');
+  const { kind, count, to, clear, fouls } = m.step;
+  const none = Array.isArray(cards) && cards.length === 0;
+  if (!none && !ownCards(m, p, cards)) return fail('cards', '手札にないカードです。');
+  if (cards.length > count) return fail('count', `${count}枚まで選べます。`, STEP_NAME[kind]);
+  m.step = null;
+  if (!none) {
+    m.hands[p] = removeCards(m.hands[p], cards);
+    if (kind === 'give7') {
+      m.hands[to] = sortCards([...m.hands[to], ...cards]);
+      m.handed.push({ from: p, to, cards: [...cards], i: m.log.length });
+      m.log.push({ t: 'hand', p, to, count: cards.length }); // 何を渡したかは、2人だけに見せる
+    } else m.log.push({ t: 'drop', p, cards: sortCards(cards) });
+  }
+  return settle(m, p, fouls, clear, 0);
+}
+
+/** 手札がなくなっていれば上がり（反則上がり）とし、場を流すか次の人へ進む。 */
+function settle(m, p, fouls, clear, skip) {
+  if (!m.hands[p].length) {
     if (fouls.length) {
       m.fouls.push(p); // 上がりには数えない（第62条）
       m.log.push({ t: 'foul', p, reasons: fouls });
@@ -186,14 +239,15 @@ function doPlay(m, p, cards, as) {
     }
   }
   if (activePlayers(m).length <= 1) return endGame(m);
-  if (effects.clear) clearField(m, effects.clear);
-  else advance(m);
+  if (clear) clearField(m, clear);
+  else advance(m, skip);
   return { ok: true };
 }
 
 function doPass(m, p) {
   if (m.phase !== 'play') return fail('phase', '今はパスできません。');
   if (m.turn !== p) return fail('turn', 'あなたの番ではありません。', '第15条');
+  if (m.step) return stepFirst(m);
   if (!m.pile.length) return fail('starter', '場が空のときはパスできません。必ずカードを出します。', '第16条');
   m.passed[p] = true;
   m.log.push({ t: 'pass', p });
@@ -201,20 +255,21 @@ function doPass(m, p) {
   return { ok: true };
 }
 
-/** 次の手番へ。最後に出した人以外が全員パスしていれば場を流す（第17条）。 */
-function advance(m) {
-  const waiting = activePlayers(m).filter((q) => q !== m.lead && !m.passed[q]);
+/** 次の手番へ。最後に出した人以外が全員パスしていれば場を流す（第17条）。skip は5飛ばしで飛ばす人数。 */
+function advance(m, skip = 0) {
+  const waiting = waitingAfter(m, m.turn).filter((q) => q !== m.lead);
   if (!waiting.length) return clearField(m, 'pass');
-  let q = next(m, m.turn);
-  while (!waiting.includes(q)) q = next(m, q);
-  m.turn = q;
+  if (skip >= waiting.length) return clearField(m, 'skip');
+  if (skip) m.log.push({ t: 'skip', ps: waiting.slice(0, skip) });
+  m.turn = waiting[skip];
 }
 
 /** 場を流す。次は最後に出した人、抜けていればその左隣から順に見て最初に残っている人（第18条）。 */
 function clearField(m, why) {
   let q = m.lead;
   while (!inPlay(m, q)) q = next(m, q);
-  m.log.push({ t: 'clear', why, p: q });
+  m.log.push({ t: 'clear', why, p: q, back: !!m.back });
+  m.back = false; // 11バックは、場が流れるまで
   m.pile = [];
   m.lock = null;
   m.passed = Array(m.n).fill(false);
@@ -265,10 +320,13 @@ export function viewFor(m, p) {
   const from = over ? 0 : m.prevTrickStart;
   return {
     n: m.n, seq: m.seq, me: p, phase: m.phase, setNo: m.setNo, gameNo: m.gameNo, spade: m.spade,
-    hand: p === null ? null : sortCards(m.hands[p], m.revolution),
+    rules: m.rules ?? [],
+    hand: p === null ? null : sortCards(m.hands[p], isReversed(m)),
     counts: m.hands.map((h) => h.length),
     turn: m.phase === 'play' ? m.turn : null,
-    pile: m.pile, lock: m.lock, lead: m.lead, revolution: m.revolution,
+    pile: m.pile, lock: m.lock, lead: m.lead,
+    revolution: m.revolution, back: !!m.back, reversed: isReversed(m),
+    step: m.step ? { kind: m.step.kind, count: m.step.count, to: m.step.to } : null,
     passed: m.passed, finished: m.finished, fouls: m.fouls, fallen: m.fallen,
     ranking: m.ranking, lastRanking: m.lastRanking, scores: m.scores, results: m.results,
     standings: over ? standings(m) : null,
@@ -277,8 +335,12 @@ export function viewFor(m, p) {
       ? { duty, done: m.exchange.give.map(Boolean), players: m.exchange.pairs.flatMap((x) => [x.hi, x.lo]), mine: p === null ? null : m.exchange.give[p] }
       : null,
     traded: p === null ? [] : m.traded.filter((t) => t.from === p || t.to === p),
+    handed: p === null ? [] : (m.handed ?? []).filter((t) => t.from === p || t.to === p),
     log: m.log.slice(from).map((e, i) => ({ ...e, i: from + i })),
-    trickStart: m.trickStart,
+    trickStart: m.trickStart, prevTrickStart: m.prevTrickStart,
   };
 }
-export const contextOfView = (v) => ({ field: v.pile.at(-1)?.play ?? null, lock: v.lock, revolution: v.revolution, players: v.n });
+export const contextOfView = (v) => ({
+  field: v.pile.at(-1)?.play ?? null, lock: v.lock, revolution: v.reversed, base: v.revolution, players: v.n, rules: v.rules,
+  waiting: v.counts.filter((_, p) => p !== v.turn && !v.passed[p] && !v.finished.includes(p) && !v.fouls.includes(p) && v.fallen !== p).length,
+});

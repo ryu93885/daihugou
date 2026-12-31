@@ -6,7 +6,7 @@ const FILES = [
   './', 'app.css', 'manifest.webmanifest',
   'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png',
   'js/main.js', 'js/dom.js', 'js/explain.js', 'js/table.js', 'js/rules.js', 'js/local.js', 'js/online.js',
-  'js/engine/cards.js', 'js/engine/plays.js', 'js/engine/match.js', 'js/engine/cpu.js',
+  'js/engine/cards.js', 'js/engine/plays.js', 'js/engine/match.js', 'js/engine/cpu.js', 'js/engine/options.js',
   'js/vendor/qrcode.js',
 ];
 

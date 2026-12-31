@@ -85,7 +85,7 @@ export const store = {
   set(key, value) { try { localStorage.setItem(`daihugou.${key}`, JSON.stringify(value)); } catch { /* 保存できなくても続ける */ } },
   del(key) { try { localStorage.removeItem(`daihugou.${key}`); } catch { /* 同上 */ } },
 };
-export const settings = { guide: true, fourColor: false, speed: 'normal', ...store.get('settings', {}) };
+export const settings = { guide: true, fourColor: false, speed: 'normal', cpu: 'normal', ...store.get('settings', {}) };
 export function setSetting(key, value) {
   settings[key] = value;
   store.set('settings', settings);

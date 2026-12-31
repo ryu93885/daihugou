@@ -119,6 +119,7 @@ test('3人＋CPUで1セット（4ゲーム）を通しで対戦でき、他人�
 
   assert.match((await c.refused({ t: 'start' })).message, /部屋の主/);
   assert.match((await c.refused({ t: 'remove', id: a.last.room.you })).message, /できません/);
+  assert.match((await c.refused({ t: 'setup', rules: ['back11'] })).message, /部屋の主/); // ルールを変えられるのは主だけ
   // 接続していない人を外して、CPUを入れる
   a.send({ t: 'remove', id: a.last.room.players.find((p) => p.name === 'ＡＫＩ').id });
   await a.until(() => a.last.room.players.length === 2);
@@ -128,9 +129,14 @@ test('3人＋CPUで1セット（4ゲーム）を通しで対戦でき、他人�
   await d.opened;
   a.send({ t: 'addCpu' });
   await a.until(() => a.last.room.players.length === 4);
+  a.send({ t: 'setup', rules: ['give7', '__proto__', 'drop10', { x: 1 }, 'back11', 'skip5', 'run8', 'runRev', 'numLock', 'halfLock', 'give7'], cpu: 'まおう' });
+  await c.until(() => c.last.room.rules.length === 8); // 知っているものだけが、全員に同じ内容で届く
+  assert.equal(c.last.room.cpu, 'normal');
   a.send({ t: 'start' });
   const all = [a, c, d];
   await Promise.all(all.map((x) => x.until(() => x.last?.view)));
+  assert.deepEqual(a.last.view.rules, a.last.room.rules);
+  assert.match((await a.refused({ t: 'setup', rules: [] })).message, /今は変えられません/);
   assert.equal((await post(`/api/rooms/${host.code}/join`, { name: 'おくれ' })).status, 409); // 開始後は入れない
 
   for (let g = 1; g <= 4; g++) {
@@ -142,7 +148,7 @@ test('3人＋CPUで1セット（4ゲーム）を通しで対戦でき、他人�
 
   // 受信した生データを突き合わせ、同じ瞬間の他人の手札が混ざっていないことを確かめる
   let compared = 0;
-  const traded = (x) => new Set(x.states.flatMap((s) => s.view?.traded ?? []).flatMap((t) => t.cards));
+  const traded = (x) => new Set(x.states.flatMap((s) => [...(s.view?.traded ?? []), ...(s.view?.handed ?? [])]).flatMap((t) => t.cards));
   for (const me of all) {
     for (const [key, { text }] of me.raw) {
       for (const other of all) {

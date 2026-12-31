@@ -1,6 +1,7 @@
 // 「ルール」画面。説明は、日本大富豪連盟の公式ルールブックの内容を自分の言葉でまとめ、条文番号を添えたもの。
 
 import { cardFace, h, sheet } from './dom.js';
+import { LOCAL_RULES, localRule } from './engine/options.js';
 
 const cards = (text, note) => ({ cards: text.split(' '), note });
 
@@ -70,8 +71,10 @@ export const RULES = [
     '3人：クラブを全部とジョーカー1枚を抜いた40枚から、1枚を伏せて13枚ずつ配ります。順位は富豪・平民・貧民、交換は1枚、革命は同じ数字3枚で起きます。点数は6・3・0点です。',
     '5人：4枚を伏せて10枚ずつ配ります。順位は大富豪・富豪・平民・貧民・大貧民で、平民は交換しません。',
   ] },
-  { id: 'none', title: '使わないルール', art: '公式で不採用', body: [
-    '11バック、階段革命、階段縛り（数字縛り）、片縛り、5飛ばし、7渡し、10捨ては、公式ルールにないので使いません。',
+  { id: 'local', title: '選べるローカルルール', art: '公式で不採用。始める前に選んだものだけ使います', body: [
+    '地域や仲間うちで使われるルールです。何も選ばなければ、公式ルールだけで遊びます。公式ルールの説明と食い違うところは、選んだローカルルールが優先です。',
+    'J・7・10・5の効果は、1枚か、同じ数字の組で出したときだけ起きます。階段に入っているときは起きません。',
+    ...LOCAL_RULES,
   ] },
   { id: 'notes', title: 'このアプリで決めたこと', art: '公式に書かれていない点', body: [
     '3人のときの都落ちは、前のゲームの1位（富豪）に当てはめています。',
@@ -81,17 +84,20 @@ export const RULES = [
   ] },
 ];
 
-const article = (r) => h('section', { id: `rule-${r.id}` },
+const local = (r, active) => h('div', { id: `rule-${r.id}`, class: 'local' },
+  h('h4', {}, r.title, active.includes(r.id) ? h('span', { class: 'on' }, '使用中') : null), h('p', {}, r.text), h('p', { class: 'sub' }, r.note));
+const article = (r, active) => h('section', { id: `rule-${r.id}` },
   h('h3', {}, r.title), h('p', { class: 'art' }, r.art),
-  r.body.map((b) => (typeof b === 'string' ? h('p', {}, b) : h('figure', {}, h('span', { class: 'cards' }, b.cards.map((c) => cardFace(c))), h('figcaption', {}, b.note)))));
+  r.body.map((b) => (typeof b === 'string' ? h('p', {}, b) : b.id ? local(b, active) : h('figure', {}, h('span', { class: 'cards' }, b.cards.map((c) => cardFace(c))), h('figcaption', {}, b.note)))));
 
-/** ルールを開く。id を渡すと、その項目から見せる。 */
-export function openRules(id) {
+/** ルールを開く。id を渡すと、その項目から見せる。active は、この対戦で使っているローカルルール。 */
+export function openRules(id, active = []) {
   const done = sheet((close) => [
     h('header', {}, h('h2', {}, 'ルール'), h('button', { type: 'button', class: 'btn small', onclick: () => close() }, '閉じる')),
     h('nav', { class: 'toc', 'aria-label': '目次' }, RULES.map((r) => h('button', { type: 'button', onclick: () => jump(r.id) }, r.title))),
-    h('div', { class: 'rules' }, RULES.map(article)),
-  ]);
+    active.length ? h('p', { class: 'active-rules' }, `この対戦では、公式ルールに加えて「${active.map((x) => localRule(x).title.replace(/（.*/, '')).join('・')}」を使っています。`) : null,
+    h('div', { class: 'rules' }, RULES.map((r) => article(r, active))),
+  ].filter(Boolean));
   if (id) requestAnimationFrame(() => jump(id));
   return done;
 }

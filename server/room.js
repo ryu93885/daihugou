@@ -4,6 +4,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { applyAction, createMatch, viewFor } from '../public/js/engine/match.js';
 import { chooseAction } from '../public/js/engine/cpu.js';
+import { cleanLevel, cleanRules } from '../public/js/engine/options.js';
 import { shuffle } from '../public/js/engine/cards.js';
 import { cleanName, hashToken, isToken, nameKey, newId, newToken, PROTOCOL } from './security.js';
 
@@ -37,7 +38,7 @@ export class Room extends DurableObject {
     const hash = await hashToken(token);
     if (this.room) return { error: 'もう一度お試しください。' };
     const player = { id: newId(), name, hash, cpu: false, auto: false, goneAt: Date.now() };
-    this.room = { code, host: player.id, players: [player], match: null, cpuAt: null, expireAt: 0 };
+    this.room = { code, host: player.id, players: [player], rules: [], cpu: 'normal', match: null, cpuAt: null, expireAt: 0 };
     await this.save(true);
     return { code, token };
   }
@@ -135,7 +136,12 @@ export class Room extends DurableObject {
         if (room.match) return { message: 'もう始まっています。' };
         if (room.players.length < MIN_PLAYERS) return { message: '3人以上で始められます。CPUを加えることもできます。' };
         room.players = shuffle(room.players); // 席決め
-        room.match = createMatch(room.players.length);
+        room.match = createMatch(room.players.length, undefined, room.rules);
+        return null;
+      case 'setup': // ルールと CPU の強さ。始まったら変えられない。
+        if (!isHost || room.match) return { message: '今は変えられません。始める前に、部屋の主が決めます。' };
+        if (msg.rules !== undefined) room.rules = cleanRules(msg.rules);
+        if (msg.cpu !== undefined) room.cpu = cleanLevel(msg.cpu);
         return null;
       case 'addCpu': {
         if (!isHost || room.match) return { message: '今は CPU を加えられません。' };
@@ -189,7 +195,7 @@ export class Room extends DurableObject {
     const seats = room.match.phase === 'play' ? [room.match.turn] : room.players.map((_, i) => i);
     for (const seat of seats) {
       if (!this.isBot(seat)) continue;
-      const action = chooseAction(viewFor(room.match, seat));
+      const action = chooseAction(viewFor(room.match, seat), cleanLevel(room.cpu));
       if (!action) continue;
       const r = applyAction(room.match, seat, action);
       if (r.ok) room.match = r.state;
@@ -240,7 +246,7 @@ export class Room extends DurableObject {
       const { id } = ws.deserializeAttachment() ?? {};
       const seat = room.players.findIndex((p) => p.id === id);
       if (seat < 0) continue;
-      const msg = { t: 'state', room: { code: room.code, you: id, host, players }, view: room.match && viewFor(room.match, seat) };
+      const msg = { t: 'state', room: { code: room.code, you: id, host, players, rules: room.rules ?? [], cpu: cleanLevel(room.cpu) }, view: room.match && viewFor(room.match, seat) };
       try { ws.send(JSON.stringify(msg)); } catch { /* 切断直後。close で処理される */ }
     }
   }

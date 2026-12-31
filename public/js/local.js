@@ -14,8 +14,8 @@ export const savedLocal = () => {
 };
 
 /** players: [{ name, cpu }] を席順に。saved を渡すと続きから。 */
-export function startLocal(host, { players, saved }, { onQuit, openMenu }) {
-  let m = saved?.m ?? createMatch(players.length);
+export function startLocal(host, { players, rules, saved }, { onQuit, openMenu }) {
+  let m = saved?.m ?? createMatch(players.length, undefined, rules);
   const seats = saved?.players ?? players;
   const names = seats.map((p) => p.name);
   const humans = seats.flatMap((p, i) => (p.cpu ? [] : [i]));
@@ -30,13 +30,13 @@ export function startLocal(host, { players, saved }, { onQuit, openMenu }) {
       const r = applyAction(m, p, action);
       if (!r.ok) { ask('出せません', r.message, [['わかった', true, 'main']]); return; }
       m = r.state;
-      if (solo === null && !(m.phase === 'play' && m.turn === p && action.type === 'play')) viewer = null; // 続けて出せるとき以外は、すぐ手札を伏せる
+      if (solo === null && !(m.phase === 'play' && m.turn === p && ['play', 'step'].includes(action.type))) viewer = null; // 続けて出せるとき以外は、すぐ手札を伏せる
       flow();
     },
     menu: () => {
       paused = true;
       clearTimeout(timer);
-      openMenu().then((choice) => {
+      openMenu(m.rules).then((choice) => {
         paused = false;
         if (choice === 'quit') quit(); else flow();
       });
@@ -62,7 +62,7 @@ export function startLocal(host, { players, saved }, { onQuit, openMenu }) {
     if (p === null || !seats[p].cpu) return;
     const wait = m.phase === 'exchange' ? 0 : Math.max(SPEED[settings.speed] ?? SPEED.normal, settings.speed === 'fast' ? 0 : table.readingTime());
     timer = setTimeout(() => {
-      const r = applyAction(m, p, chooseAction(viewFor(m, p)));
+      const r = applyAction(m, p, chooseAction(viewFor(m, p), settings.cpu));
       if (r.ok) { m = r.state; flow(); }
     }, wait);
   }

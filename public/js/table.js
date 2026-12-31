@@ -76,7 +76,7 @@ export function createTable(host, api) {
   function nextBanner() {
     const item = banners.shift();
     if (!item) { bannerTimer = 0; banner.replaceChildren(); return; }
-    banner.replaceChildren(h('button', { type: 'button', class: item.minor ? 'minor' : '', onclick: () => openRules(item.rule) },
+    banner.replaceChildren(h('button', { type: 'button', class: item.minor ? 'minor' : '', onclick: () => openRules(item.rule, model?.view.rules) },
       h('strong', {}, item.title), h('span', {}, item.text), h('small', {}, `${item.art}・くわしく`)));
     bannerTimer = setTimeout(nextBanner, item.minor ? 1500 : BANNER_MS);
   }
@@ -86,7 +86,7 @@ export function createTable(host, api) {
   function render() {
     if (!model || !root.isConnected) return;
     const { view } = model;
-    document.body.classList.toggle('revolution', view.revolution);
+    document.body.classList.toggle('revolution', view.reversed);
     const over = !!view.ranking && !holding;
     root.className = `table ${over ? 'is-over' : ''}`;
     root.replaceChildren(...[
@@ -100,8 +100,8 @@ export function createTable(host, api) {
   function topBar(view) {
     return h('header', { class: 'bar' },
       h('button', { type: 'button', class: 'icon', onclick: api.menu }, 'メニュー'),
-      h('p', {}, `第${view.setNo}セット ${view.gameNo}/${GAMES_PER_SET}ゲーム`),
-      h('button', { type: 'button', class: 'icon', onclick: () => openRules() }, 'ルール'));
+      h('p', {}, `第${view.setNo}セット ${view.gameNo}/${GAMES_PER_SET}ゲーム`, view.rules.length ? h('small', {}, `公式＋ローカル${view.rules.length}つ`) : null),
+      h('button', { type: 'button', class: 'icon', onclick: () => openRules(view.rules.length ? 'local' : undefined, view.rules) }, 'ルール'));
   }
 
   const className = (view, p) => {
@@ -118,7 +118,7 @@ export function createTable(host, api) {
       if (!view.exchange.players.includes(p)) return ['交換なし', ''];
       return view.exchange.done[p] ? ['用意できた', 'done'] : ['選んでいる', ''];
     }
-    if (view.turn === p) return ['出す番', 'turn'];
+    if (view.turn === p) return [view.step ? '選んでいる' : '出す番', 'turn'];
     return view.passed[p] ? ['パス', 'pass'] : ['', ''];
   }
 
@@ -144,21 +144,21 @@ export function createTable(host, api) {
   /** 弱い順に並べた強さの表。場より弱い数字は薄くする。 */
   function powerBar(view) {
     const top = view.pile.at(-1)?.play;
-    const floor = top ? strengthOf(top, view.revolution) : 0;
+    const floor = top ? strengthOf(top, view.reversed) : 0;
     const cells = [];
     for (let p = 3; p <= 16; p++) {
-      const rank = rankAt(p, view.revolution);
+      const rank = rankAt(p, view.reversed);
       cells.push(h('li', { class: p <= floor ? 'low' : '' }, rank === 16 ? 'JK' : rankLabel(rank)));
     }
     return h('div', { class: 'power' }, h('span', {}, '弱'),
-      h('ol', { 'aria-label': view.revolution ? '革命中の強さ。右ほど強い' : '強さ。右ほど強い' }, cells), h('span', {}, '強'));
+      h('ol', { 'aria-label': view.reversed ? '今は逆の強さ。右ほど強い' : '強さ。右ほど強い' }, cells), h('span', {}, '強'));
   }
 
   function field(view) {
     const top = view.pile.at(-1);
     let center;
     if (view.phase === 'exchange') center = h('p', { class: 'empty' }, 'カード交換', h('small', {}, '全員が決めたら、同時に交換します'));
-    else if (top) center = h('div', { class: 'pile' }, playCards(top.play), h('p', {}, `${model.names[top.by]}：${playName(top.play, view.revolution)}`));
+    else if (top) center = h('div', { class: 'pile' }, playCards(top.play), h('p', {}, `${model.names[top.by]}：${playName(top.play, view.reversed)}`));
     else if (flowed) center = h('div', { class: 'pile flowed' }, playCards(flowed.play), h('p', {}, `${clearTitle(flowed.why)}${flowed.why === 'pass' ? '' : 'で流れました'}`));
     else center = h('p', { class: 'empty' }, '場は空です', h('small', {}, view.turn === null ? '' : `${san(model.names[view.turn])}が好きな出し方で始めます`));
 
@@ -166,8 +166,9 @@ export function createTable(host, api) {
     return h('section', { class: 'field', 'aria-label': '場' },
       powerBar(view),
       h('div', { class: 'tags' },
-        view.revolution ? h('button', { type: 'button', class: 'tag rev', onclick: () => openRules('revolution') }, '革命中') : null,
-        view.lock ? h('button', { type: 'button', class: 'tag lock', onclick: () => openRules('lock') }, suitChip(view.lock), '縛り') : null),
+        view.revolution ? h('button', { type: 'button', class: 'tag rev', onclick: () => openRules('revolution', view.rules) }, '革命中') : null,
+        view.back ? h('button', { type: 'button', class: 'tag rev', onclick: () => openRules('back11', view.rules) }, '11バック中') : null,
+        view.lock ? h('button', { type: 'button', class: 'tag lock', onclick: () => openRules('lock', view.rules) }, suitChip(view.lock), top?.play.type === 'set' && view.lock.length < top.play.count ? '片縛り' : '縛り') : null),
       center,
       trick.length > 1 ? h('ol', { class: 'trail', 'aria-label': 'この場の流れ' }, trick.map((e) => h('li', {}, `${model.names[e.p]} `, e.t === 'pass' ? 'パス' : miniPlay(e.play)))) : null);
   }
@@ -187,7 +188,8 @@ export function createTable(host, api) {
       // 交換では枚数が決まっているので、同じ強さの札か、先に選んだ札と入れ替える
       const same = selected.find((c) => rankOf(c) === rankOf(card)) ?? selected[0];
       selected = [...selected.filter((c) => c !== same), card];
-    } else selected = [...selected, card];
+    } else if (view.step && view.turn === view.me && selected.length >= view.step.count) selected = [...selected.slice(1), card];
+    else selected = [...selected, card];
     render();
   }
 
@@ -198,11 +200,11 @@ export function createTable(host, api) {
     const out = view.finished.includes(view.me) || view.fouls.includes(view.me) || view.fallen === view.me;
     const ctx = contextOfView(view);
     const myTurn = view.turn === view.me;
-    const plays = view.phase === 'play' && !view.passed[view.me] ? legalPlays(view.hand, ctx) : [];
+    const plays = view.phase === 'play' && !view.passed[view.me] && !view.step ? legalPlays(view.hand, ctx) : [];
     const playable = new Set(plays.flatMap((p) => p.cards));
     if (view.hand.filter(isJoker).length === 2 && [...playable].some(isJoker)) view.hand.filter(isJoker).forEach((c) => playable.add(c));
     const duty = view.exchange?.duty;
-    const dim = (card) => settings.guide && (duty ? duty.role === 'lo' && !canGive(view, card) : myTurn && !playable.has(card));
+    const dim = (card) => settings.guide && (duty ? duty.role === 'lo' && !canGive(view, card) : myTurn && !view.step && !playable.has(card));
 
     return h('section', { class: `mine ${kind}` },
       h('div', { class: 'me' },
@@ -235,12 +237,19 @@ export function createTable(host, api) {
       } else line('', `${san(model.names[duty.partner])}へ、好きなカードを${duty.count}枚渡します。`);
       return lines;
     }
+    if (view.step && myTurn) {
+      const { kind, count, to } = view.step;
+      line('', kind === 'give7' ? `7渡し：${san(model.names[to])}に、${count}枚まで渡せます。` : `10捨て：いらないカードを${count}枚まで捨てられます。`);
+      if (selected.length === view.hand.length) line(view.pile.at(-1).play.jokers ? 'warn' : 'good', view.pile.at(-1).play.jokers ? '手札がなくなると、反則上がりになります（ジョーカーを含む手）。' : 'これで手札がなくなり、上がりです。');
+      else line('sub', kind === 'give7' ? '渡さなくてもかまいません。' : '捨てなくてもかまいません。');
+      return lines;
+    }
     if (selected.length) {
       const res = checkPlay(selected, ctx);
       if (res.ok || res.code === 'declare') {
         if (res.ok) forecast(res.play, ctx, view.hand).forEach(([kind, text]) => line(kind, text));
         else line('', 'このまま出すと、「同じ数字3枚」か「階段」かを選べます。');
-        if (!lines.length) line('good', `${playName(res.play, view.revolution)}${res.play.type === 'run' ? 'を' : ''}出せます。`);
+        if (!lines.length) line('good', `${playName(res.play, view.reversed)}${res.play.type === 'run' ? 'を' : ''}出せます。`);
       } else line('warn', `${res.message}${res.article ? `（${res.article}）` : ''}`);
       if (!myTurn) line('sub', `今は${san(model.names[view.turn])}の番です。`);
       return lines;
@@ -250,9 +259,12 @@ export function createTable(host, api) {
       if (!plays.length) line('sub', '出せるカードがありません。パスしましょう。');
     } else if (view.passed[view.me]) line('', 'パスしたので、場が流れるまで出せません。');
     else line('', view.turn === null ? '' : `${san(model.names[view.turn])}の番です。`);
+    const names = (cards) => cards.map((c) => (isJoker(c) ? 'ジョーカー' : SUIT_MARKS[c[0]] + rankLabel(rankOf(c)))).join('・');
+    const got = view.handed.filter((t) => t.to === view.me && t.i >= view.prevTrickStart);
+    if (got.length) line('sub', `7渡しで ${names(got.flatMap((t) => t.cards))} をもらいました。`);
     const myPlayed = view.log.some((e) => e.t === 'play' && e.p === view.me) || view.log[0]?.i > 0;
     if (view.traded.length && !myPlayed) {
-      const text = (dir) => view.traded.filter((t) => t[dir] === view.me).flatMap((t) => t.cards).map((c) => (isJoker(c) ? 'ジョーカー' : SUIT_MARKS[c[0]] + rankLabel(rankOf(c)))).join('・');
+      const text = (dir) => names(view.traded.filter((t) => t[dir] === view.me).flatMap((t) => t.cards));
       line('sub', `交換で ${text('from')} を渡し、${text('to')} をもらいました。`);
     }
     return lines;
@@ -266,6 +278,13 @@ export function createTable(host, api) {
         type: 'button', class: 'btn main', disabled: selected.length !== duty.count, onclick: () => send({ type: 'give', cards: selected }),
       }, `この${duty.count}枚を渡す`));
     }
+    if (view.step && myTurn) {
+      const [no, yes] = view.step.kind === 'give7' ? ['渡さない', '渡す'] : ['捨てない', '捨てる'];
+      return h('div', { class: 'actions' },
+        h('button', { type: 'button', class: 'btn plain', onclick: () => finishStep([]) }, no),
+        settings.guide ? h('button', { type: 'button', class: 'btn plain', onclick: suggest }, 'おすすめ') : null,
+        h('button', { type: 'button', class: 'btn main', disabled: !selected.length, onclick: () => finishStep(selected) }, selected.length ? `この${selected.length}枚を${yes}` : yes));
+    }
     const ready = myTurn && ['declare', undefined].includes(checkPlay(selected, ctx).code);
     return h('div', { class: 'actions' },
       h('button', { type: 'button', class: `btn ${myTurn && !plays.length ? 'main' : 'plain'}`, disabled: !myTurn || !ctx.field, onclick: () => send({ type: 'pass' }) }, 'パス'),
@@ -275,9 +294,19 @@ export function createTable(host, api) {
 
   function suggest() {
     const a = chooseAction(model.view);
-    if (a?.type === 'play') { selected = a.cards; render(); } else {
+    if (a?.type === 'step' && !a.cards.length) ask(`おすすめは「${model.view.step.kind === 'give7' ? '渡さない' : '捨てない'}」です`, '残しておいたほうが、このあと出しやすくなります。', [['わかった', true, 'main']]);
+    else if (a?.type === 'play' || a?.type === 'step') { selected = a.cards; render(); } else {
       ask('おすすめは「パス」です', '強いカードは、あとで使うために取っておくのも作戦です。', [['わかった', true, 'main']]);
     }
+  }
+
+  async function finishStep(cards) {
+    const { view } = model;
+    if (cards.length === view.hand.length && view.pile.at(-1).play.jokers) {
+      const go = await ask('反則上がりになります', '最後に出した手がジョーカーを含むので、手札がなくなっても上がりと認められません（第60〜62条）。', [['やめておく', false, 'main'], ['それでもよい', true]]);
+      if (!go || model.view !== view) return;
+    }
+    send({ type: 'step', cards });
   }
 
   async function submit() {
@@ -292,7 +321,7 @@ export function createTable(host, api) {
       res = checkPlay(selected, ctx, as);
     }
     if (!res.ok) return;
-    const fouls = selected.length === view.hand.length ? foulReasons(res.play, view.revolution) : [];
+    const fouls = selected.length === view.hand.length ? foulReasons(res.play, view.reversed, view.rules) : [];
     if (fouls.length) {
       const go = await ask('反則上がりになります', [
         `最後の手が「${fouls.map((r) => FOUL_TEXT[r]).join('・')}」なので、上がりと認められません。順位は下から決まります（第60〜62条）。`,

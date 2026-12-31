@@ -3,6 +3,7 @@
 import { ask, cardFace, crownIcon, h, setSetting, settings, sheet, store, svg } from './dom.js';
 import { openRules } from './rules.js';
 import { forgetLocal, savedLocal, startLocal } from './local.js';
+import { LEVELS, LOCAL_RULES, cleanRules, localRule } from './engine/options.js';
 import { connect, createRoom, forgetOnline, joinRoom, onlineAvailable, savedOnline } from './online.js';
 import { createTable } from './table.js';
 import { qrcode } from './vendor/qrcode.js';
@@ -13,6 +14,8 @@ let online = false;
 
 const btn = (label, onclick, cls = 'plain', more = {}) => h('button', { type: 'button', class: `btn ${cls}`, onclick, ...more }, label);
 const page = (cls, ...children) => { app.replaceChildren(h('main', { class: `page ${cls}` }, children)); window.scrollTo(0, 0); };
+const levelPicker = (value, onpick, id = 'cpu') => h('div', { class: 'seg' }, LEVELS.map((l) => h('label', {},
+  h('input', { type: 'radio', name: id, id: `${id}-${l.id}`, checked: l.id === value, onchange: () => onpick(l.id) }), h('span', {}, l.title))));
 const back = (to = home) => h('header', { class: 'bar' }, h('button', { type: 'button', class: 'icon', onclick: to }, '戻る'));
 
 // ---- ホーム ----
@@ -43,14 +46,36 @@ function openSettings() {
     h('div', { class: 'form' },
       row('手助け', '出せるカードを目立たせ、「おすすめ」ボタンを出します。', [['あり', true], ['なし', false]], 'guide'),
       row('マークの色', '4色にすると、縛りのときに見分けやすくなります。', [['2色', false], ['4色', true]], 'fourColor'),
+      h('fieldset', {}, h('legend', {}, 'CPUの強さ'), h('p', { class: 'sub' }, 'この端末で遊ぶときの強さです。対戦の途中で変えると、次の手から変わります。'),
+        levelPicker(settings.cpu, (v) => setSetting('cpu', v), 'set-cpu')),
       row('CPUの速さ', 'この端末で遊ぶときの、CPUが出す間隔です。', [['ゆっくり', 'slow'], ['ふつう', 'normal'], ['はやい', 'fast']], 'speed')),
   ]);
 }
 
-async function openMenu(quitLabel, quitNote) {
+/** 使うルールを選ぶ。決めずに閉じたら undefined。 */
+function pickRules(current) {
+  const chosen = new Set(current);
+  return sheet((close) => {
+    const status = h('p', { class: 'sub', 'aria-live': 'polite' });
+    const boxes = LOCAL_RULES.map((r) => h('input', { type: 'checkbox', id: `rule-pick-${r.id}`, checked: chosen.has(r.id), onchange: (e) => { if (e.target.checked) chosen.add(r.id); else chosen.delete(r.id); draw(); } }));
+    const draw = () => { status.textContent = chosen.size ? `公式ルールに、ローカルルールを${chosen.size}つ加えます。` : '公式ルールだけで遊びます。'; };
+    draw();
+    return [
+      h('header', {}, h('h2', {}, 'ルールを選ぶ'), btn('やめる', () => close(), 'small')),
+      h('p', { class: 'pick-lead' }, '公式ルールはいつも有効です。初めての人は、そのままで遊ぶのがおすすめです。慣れてきたら、1つずつ加えてみてください。'),
+      h('ul', { class: 'pick' }, LOCAL_RULES.map((r, i) => h('li', {}, h('label', { for: `rule-pick-${r.id}` }, boxes[i], h('span', {}, h('b', {}, r.title), r.text, h('small', {}, r.note)))))),
+      h('div', { class: 'pick-done' }, status,
+        btn('すべて外す', () => { chosen.clear(); boxes.forEach((b) => { b.checked = false; }); draw(); }),
+        btn('これで決める', () => close(cleanRules([...chosen])), 'main')),
+    ];
+  });
+}
+const rulesText = (rules) => (rules.length ? `公式ルール＋${rules.map((id) => localRule(id).title.replace(/（.*/, '')).join('・')}` : '公式ルール');
+
+async function openMenu(quitLabel, quitNote, rules) {
   for (;;) {
     const choice = await ask('メニュー', null, [['ゲームに戻る', 'back', 'main'], ['ルール', 'rules'], ['設定', 'settings'], [quitLabel, 'quit']]);
-    if (choice === 'rules') await openRules();
+    if (choice === 'rules') await openRules(rules?.length ? 'local' : undefined, rules);
     else if (choice === 'settings') await openSettings();
     else if (choice !== 'quit') return 'back';
     else if (await ask(quitLabel, quitNote, [['やめない', false, 'main'], [quitLabel, true]])) return 'quit';
@@ -63,10 +88,23 @@ function localSetup() {
   const saved = store.get('seats');
   const seats = Array.from({ length: 5 }, (_, i) => ({ cpu: saved?.[i]?.cpu ?? i > 0, name: String(saved?.[i]?.name ?? (i ? `プレイヤー${i + 1}` : 'あなた')).slice(0, 10) }));
   let count = 4;
+  let rules = cleanRules(store.get('rules'));
+  const ruleLine = h('p', { class: 'chosen' }, rulesText(rules));
+  const levelNote = h('p', { class: 'sub' });
+  const cpuBox = h('fieldset', {}, h('legend', {}, 'CPUの強さ'), levelPicker(settings.cpu, (v) => { setSetting('cpu', v); draw(); }), levelNote);
+  const changeRules = async () => {
+    const next = await pickRules(rules);
+    if (!next) return;
+    rules = next;
+    store.set('rules', rules);
+    ruleLine.textContent = rulesText(rules);
+  };
   const list = h('ol', { class: 'seats-form' });
   const problem = h('p', { class: 'problem', role: 'alert' });
 
   function draw() {
+    cpuBox.hidden = !seats.slice(0, count).some((s) => s.cpu);
+    levelNote.textContent = LEVELS.find((l) => l.id === settings.cpu)?.text ?? '';
     list.replaceChildren(...seats.slice(0, count).map((s, i) => h('li', {},
       h('div', { class: 'seg' }, [['人', false], ['CPU', true]].map(([text, cpu]) => h('label', {},
         h('input', { type: 'radio', name: `seat-${i}`, id: `seat-${i}-${cpu ? 'cpu' : 'human'}`, checked: s.cpu === cpu, onchange: () => { s.cpu = cpu; draw(); } }), h('span', {}, text)))),
@@ -81,17 +119,18 @@ function localSetup() {
     if (new Set(players.map((p) => p.name)).size < players.length) { problem.textContent = '同じ名前があります。別の名前にしてください。'; return; }
     store.set('seats', seats);
     forgetLocal();
-    play({ players });
+    play({ players, rules });
   }
   draw();
   page('setup', back(), h('h1', {}, 'この端末で遊ぶ'),
     h('p', {}, '1人でCPUと練習できます。2人以上なら、番が来た人に端末を渡しながら遊びます。通信は使いません。'),
     h('fieldset', {}, h('legend', {}, '人数（公式は4人）'),
       h('div', { class: 'seg' }, [3, 4, 5].map((n) => h('label', {}, h('input', { type: 'radio', name: 'count', id: `count-${n}`, checked: n === count, onchange: () => { count = n; draw(); } }), h('span', {}, `${n}人`))))),
-    h('fieldset', {}, h('legend', {}, '席（上から順に番が回ります）'), list), problem,
+    h('fieldset', {}, h('legend', {}, '席（上から順に番が回ります）'), list), cpuBox,
+    h('fieldset', {}, h('legend', {}, 'ルール'), h('div', { class: 'choice' }, ruleLine, btn('変える', changeRules, 'small'))), problem,
     btn('はじめる', start, 'main big'));
 }
-const play = (options) => startLocal(app, options, { onQuit: home, openMenu: () => openMenu('ホームへ戻る', '途中の状態は、この端末に保存されます。「続きから遊ぶ」で再開できます。') });
+const play = (options) => startLocal(app, options, { onQuit: home, openMenu: (rules) => openMenu('ホームへ戻る', '途中の状態は、この端末に保存されます。「続きから遊ぶ」で再開できます。', rules) });
 
 // ---- それぞれの端末で遊ぶ ----
 
@@ -152,7 +191,7 @@ function enterRoom(ticket) {
     if (!view) { lobby(); return; }
     table ??= createTable(app, {
       act: (a) => link.send({ t: 'act', seq: state.view.seq, a }),
-      menu: async () => { if (await openMenu('部屋を出る', '途中で出ると、あなたの席はCPUが引き継ぎ、もう戻れません。') === 'quit') leave(); },
+      menu: async () => { if (await openMenu('部屋を出る', '途中で出ると、あなたの席はCPUが引き継ぎ、もう戻れません。', state.view.rules) === 'quit') leave(); },
       takeover: (p) => link.send({ t: 'takeover', id: state.room.players[p].id }),
     });
     table.show({ view, names: room.players.map((p) => p.name), seats: room.players, canNext: room.host === room.you, notice: offline ? '通信が切れました。つなぎ直しています…' : null });
@@ -163,6 +202,10 @@ function enterRoom(ticket) {
     const isHost = room.host === room.you;
     const url = `${location.origin}${location.pathname}#join=${room.code}`;
     const enough = room.players.length >= 3;
+    // 描き直しても、見ていた位置と操作していた場所を保つ
+    const again = !!app.querySelector('.lobby');
+    const top = window.scrollY;
+    const focused = document.activeElement?.id;
     page('setup lobby',
       h('header', { class: 'bar' }, h('button', { type: 'button', class: 'icon', onclick: leave }, '部屋を出る')),
       offline ? h('p', { class: 'notice', role: 'alert' }, '通信が切れました。つなぎ直しています…') : null,
@@ -174,11 +217,20 @@ function enterRoom(ticket) {
       h('ul', { class: 'people' }, room.players.map((p) => h('li', {}, p.id === room.host ? crownIcon() : null, h('b', {}, p.name),
         h('span', {}, p.id === room.you ? 'あなた' : p.online ? '' : '切断中'),
         isHost && p.id !== room.you ? btn('外す', () => link.send({ t: 'remove', id: p.id }), 'small') : null))),
+      h('h2', {}, 'ルール'),
+      h('div', { class: 'choice' }, h('p', { class: 'chosen' }, rulesText(room.rules)), isHost
+        ? btn('変える', async () => { const rules = await pickRules(state.room.rules); if (rules) link.send({ t: 'setup', rules }); }, 'small', { id: 'change-rules' })
+        : room.rules.length ? btn('説明を見る', () => openRules('local', room.rules), 'small', { id: 'read-rules' }) : null),
+      isHost && room.players.some((p) => p.cpu) ? h('fieldset', {}, h('legend', {}, 'CPUの強さ'), levelPicker(room.cpu, (cpu) => link.send({ t: 'setup', cpu }), 'room-cpu')) : null,
       isHost ? h('div', { class: 'menu' },
         btn('CPUを加える', () => link.send({ t: 'addCpu' }), 'plain big', { disabled: room.players.length >= 5 }),
         btn(enough ? `${room.players.length}人ではじめる` : '3人以上ではじめられます', () => link.send({ t: 'start' }), 'main big', { disabled: !enough }),
         h('p', { class: 'sub' }, '公式は4人です。席順はくじ引きで決まり、始まると新しい人は入れません。'))
         : h('p', { class: 'wait' }, '部屋の主が始めるのを待っています。'));
+    if (again) {
+      window.scrollTo(0, top);
+      if (focused) document.getElementById(focused)?.focus({ preventScroll: true });
+    }
   }
 }
 

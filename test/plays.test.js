@@ -92,7 +92,7 @@ test('第55・57条 縛り中に出せるもの', () => {
 });
 
 test('第17・22の2・38の2・44・45・72条 場が流れる手', () => {
-  const clear = (t, f = null, rev = false, i = 0) => effectsOf(interpret(c(t), rev)[i], f && interpret(c(f), rev)[0], 4).clear;
+  const clear = (t, f = null, rev = false, i = 0) => effectsOf(interpret(c(t), rev)[i], { field: f && interpret(c(f), rev)[0], players: 4 }).clear;
   assert.equal(clear('S8'), 'eight'); assert.equal(clear('S8 X1'), 'eight'); assert.equal(clear('S6 S7 S8'), null);
   assert.equal(clear('S3', 'X1'), 'spade3'); assert.equal(clear('S3'), null);
   assert.equal(clear('X1 X2'), 'jokerPair'); assert.equal(clear('S5 H5 D5 C5 X1 X2'), 'six');
@@ -101,7 +101,7 @@ test('第17・22の2・38の2・44・45・72条 場が流れる手', () => {
 });
 
 test('第48・49・11条 革命。階段革命はない', () => {
-  const rev = (t, n = 4) => effectsOf(interpret(c(t), false)[0], null, n).revolution;
+  const rev = (t, n = 4) => effectsOf(interpret(c(t), false)[0], { field: null, players: n }).revolution;
   assert.equal(rev('S7 H7 D7 C7'), true); assert.equal(rev('S7 H7 D7 X1'), true); assert.equal(rev('SQ HQ X1 X2'), true);
   assert.equal(rev('S7 H7 D7'), false); assert.equal(rev('S7 H7 D7', 3), true); assert.equal(rev('S3 S4 S5 S6'), false);
 });

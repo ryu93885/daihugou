@@ -13,7 +13,7 @@ function control(count, pow, rank) {
 }
 
 /** 手札を出し切るまでにかかる手間の見積もり。小さいほどよい。 */
-function cost(hand, revolution, players) {
+function cost(hand, revolution, players, rules) {
   if (!hand.length) return 0;
   const naturals = hand.filter((c) => !isJoker(c));
   const jokers = hand.length - naturals.length;
@@ -32,25 +32,39 @@ function cost(hand, revolution, players) {
       if (run.length >= 3) best = Math.min(best, 0.45 + setsCost(naturals.filter((c) => !run.includes(c))));
     }
   }
-  const stuck = onlyFoulFinishes(hand, revolution, players) ? 4 : 0;
+  const stuck = onlyFoulFinishes(hand, revolution, players, rules) ? 4 : 0;
   return best + jokers * 0.1 + stuck;
 }
 
-/** 手番で選ぶ操作を返す。 */
+/** 先を読まず、出せる中でいちばん弱い手を出す。初めての人によくある出し方。 */
+function simplePlay(view) {
+  const ctx = contextOfView(view);
+  const plays = legalPlays(view.hand, ctx);
+  const safe = plays.filter((p) => p.count < view.hand.length || !foulReasons(p, ctx.revolution, ctx.rules).length);
+  if (!safe.length && ctx.field) return { type: 'pass' };
+  const [play] = (safe.length ? safe : plays).sort((a, b) => a.jokers - b.jokers
+    || strengthOf(a, ctx.revolution) - strengthOf(b, ctx.revolution) || b.count - a.count);
+  return { type: 'play', cards: play.cards, as: play.type };
+}
+
+/** 手番で選ぶ操作を返す。残りの手札が出しやすくなる手を選ぶ。 */
 export function choosePlay(view) {
   const ctx = contextOfView(view);
-  const { hand, revolution, n } = view;
+  const { hand, n } = view;
+  const { rules, revolution, base } = ctx; // revolution は今の強さ、base は場が流れたあとの強さが逆か
   const plays = legalPlays(hand, ctx);
   const danger = Math.min(...view.counts.filter((c, p) => p !== view.me && c > 0)) <= 3; // 誰かが上がりそう
   let best = null;
   for (const play of plays) {
     const rest = hand.filter((c) => !play.cards.includes(c));
-    const effects = effectsOf(play, ctx.field, n);
+    const effects = effectsOf(play, ctx);
     let score;
     if (!rest.length) {
-      score = foulReasons(play, revolution).length ? 50 : -50;
+      score = foulReasons(play, revolution, rules).length ? 50 : -50;
     } else {
-      score = cost(rest, effects.revolution ? !revolution : revolution, n);
+      score = cost(rest, effects.revolution ? !base : base, n, rules);
+      if (effects.step) score -= 0.5 * Math.min(play.count, rest.length); // いらない札を手放せる
+      if (effects.skip) score -= 0.1 * effects.skip;
       if (effects.clear) score -= 0.55; // 場を取ってもう一度出せる
       else score -= control(play.count, strengthOf(play, revolution), play.rank) * (danger ? 0.5 : 0.15);
       score += play.jokers * (danger ? 0.1 : 0.35); // ジョーカーは温存
@@ -58,9 +72,26 @@ export function choosePlay(view) {
     }
     if (!best || score < best.score) best = { score, play };
   }
-  const passScore = cost(hand, revolution, n) + (danger ? 0.5 : 0.12);
+  const passScore = cost(hand, base, n, rules) + (danger ? 0.5 : 0.12);
   if (ctx.field && (!best || best.score > passScore)) return { type: 'pass' };
   return { type: 'play', cards: best.play.cards, as: best.play.type };
+}
+
+/** 7渡し・10捨てで手放すカードを選ぶ。残りの手札がいちばん楽になるように、1枚ずつ決める。 */
+function chooseStep(view) {
+  const { rules, base } = contextOfView(view);
+  const last = view.pile.at(-1)?.play;
+  const value = (hand) => (hand.length ? cost(hand, base, view.n, rules) : last?.jokers ? 50 : -50); // ジョーカーを出した直後に手札をなくすと反則
+  const cards = [];
+  let rest = view.hand;
+  while (cards.length < view.step.count) {
+    const options = rest.map((card) => ({ card, score: value(rest.filter((c) => c !== card)) + (isJoker(card) ? 1 : 0) }));
+    const best = options.reduce((a, b) => (b.score < a.score ? b : a));
+    if (best.score >= value(rest)) break;
+    cards.push(best.card);
+    rest = rest.filter((c) => c !== best.card);
+  }
+  return { type: 'step', cards };
 }
 
 /** カード交換で渡すカードを選ぶ。 */
@@ -72,7 +103,7 @@ export function chooseGive(view) {
   const candidates = view.hand.filter((c) => !isJoker(c));
   let best = null;
   const consider = (cards) => {
-    const score = cost(view.hand.filter((c) => !cards.includes(c)), false, view.n);
+    const score = cost(view.hand.filter((c) => !cards.includes(c)), false, view.n, view.rules);
     if (!best || score < best.score) best = { score, cards };
   };
   candidates.forEach((a, i) => {
@@ -82,8 +113,13 @@ export function chooseGive(view) {
   return { type: 'give', cards: best.cards };
 }
 
-/** view の持ち主が今すべき操作。することがなければ null。 */
-export function chooseAction(view) {
+/**
+ * view の持ち主が今すべき操作。することがなければ null。
+ * level: 'hard' は毎回先を読む。'normal' は2回に1回。'easy' は読まない。
+ */
+export function chooseAction(view, level = 'hard', random = Math.random) {
   if (view.phase === 'exchange') return view.exchange.duty && !view.exchange.mine ? chooseGive(view) : null;
-  return view.phase === 'play' && view.turn === view.me ? choosePlay(view) : null;
+  if (view.phase !== 'play' || view.turn !== view.me) return null;
+  if (view.step) return chooseStep(view);
+  return level === 'easy' || (level === 'normal' && random() < 0.5) ? simplePlay(view) : choosePlay(view);
 }
